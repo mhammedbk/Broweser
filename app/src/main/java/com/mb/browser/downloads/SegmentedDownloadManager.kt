@@ -256,6 +256,9 @@ class SegmentedDownloadManager(private val context: Context) {
         val extension = candidate.substringAfterLast('.', "").lowercase()
         val mimeExtension = MimeTypeMap.getSingleton().getExtensionFromMimeType(contentType.substringBefore(';').trim())
         if (extension.isBlank() && !mimeExtension.isNullOrBlank()) candidate += ".$mimeExtension"
+        if (extension.equals("bin", true) && !mimeExtension.isNullOrBlank() && mimeExtension != "bin") {
+            candidate = candidate.substringBeforeLast('.') + ".$mimeExtension"
+        }
         if (candidate.substringAfterLast('.', "").equals("bin", true) && !urlName.isNullOrBlank()) candidate = urlName
         return candidate.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "download" }
     }
