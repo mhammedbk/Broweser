@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -89,7 +90,6 @@ class SegmentedDownloadManager(private val context: Context) {
         } finally {
             probe.disconnect()
         }
-        if (total <= 0L) throw IllegalStateException("الخادم لم يرسل حجم الملف")
         val downloaded = AtomicLong(0L)
         val lastBytes = AtomicLong(0L)
         val lastTime = AtomicLong(System.currentTimeMillis())
@@ -101,12 +101,12 @@ class SegmentedDownloadManager(private val context: Context) {
                 val previous = lastBytes.getAndSet(bytes)
                 val previousTime = lastTime.getAndSet(now)
                 val speed = ((bytes - previous).coerceAtLeast(0L) * 1000L) / (now - previousTime).coerceAtLeast(1L)
-                val percent = ((bytes * 100L) / total).toInt().coerceIn(0, 100)
+                val percent = if (total > 0L) ((bytes * 100L) / total).toInt().coerceIn(0, 100) else 0
                 updateById(id) { it.copy(status = status, progress = percent, downloaded = bytes, total = total, speed = speed) }
             }
         }
         val segmentCount = if (rangeSupported && total >= 2L * 1024L * 1024L) 4 else 1
-        updateById(id) { it.copy(status = if (segmentCount > 1) "جارٍ التنزيل عبر $segmentCount أجزاء" else "جارٍ التنزيل", total = total) }
+        updateById(id) { it.copy(status = if (segmentCount > 1) "جارٍ التنزيل عبر $segmentCount أجزاء" else "جارٍ التنزيل", total = total.coerceAtLeast(0L)) }
         if (segmentCount > 1) {
             val segmentSize = (total + segmentCount - 1) / segmentCount
             (0 until segmentCount).map { index ->
@@ -157,7 +157,8 @@ class SegmentedDownloadManager(private val context: Context) {
             } finally { connection.disconnect() }
         }
         val finalFile = saveMergedFile(name, partsDir, segmentCount)
-        updateById(id) { it.copy(status = "اكتمل التنزيل", progress = 100, downloaded = total, total = total, speed = 0L, output = finalFile) }
+        val finalSize = downloaded.get()
+        updateById(id) { it.copy(status = "اكتمل التنزيل", progress = 100, downloaded = finalSize, total = finalSize, speed = 0L, output = finalFile) }
     }
 
     private fun request(url: String, userAgent: String?, cookie: String?, referer: String?): HttpURLConnection {
