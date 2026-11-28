@@ -1,6 +1,8 @@
 package com.mb.browser
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.view.View
 import android.content.Context
 import android.os.Bundle
 import android.os.Build
@@ -126,6 +128,14 @@ private fun MBrowserApp() {
     }
 
     MaterialTheme(colorScheme = colors) {
+        androidx.compose.runtime.SideEffect {
+            val window = (context as? Activity)?.window
+            if (window != null) {
+                window.statusBarColor = if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.rgb(243, 246, 251)
+                window.navigationBarColor = if (dark) android.graphics.Color.rgb(18, 26, 37) else android.graphics.Color.WHITE
+                window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+        }
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
@@ -290,7 +300,7 @@ private fun DownloadsScreen(items: List<DownloadTask>, manager: SegmentedDownloa
                                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Text("الجزء ${part.index + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
-                                        Text("${part.progress}% · ${formatBytes(part.downloaded)} / ${formatBytes(part.total)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text("${part.progress}% · ${formatBytes(part.downloaded)} / ${formatBytes(part.total)} · ${if (part.speed > 0) formatBytes(part.speed) + "/ث" else "—"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     LinearProgressIndicator(progress = { part.progress / 100f }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape))
                                 }
