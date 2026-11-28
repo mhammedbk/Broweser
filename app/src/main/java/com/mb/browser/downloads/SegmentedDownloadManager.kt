@@ -186,7 +186,9 @@ class SegmentedDownloadManager(private val context: Context) {
             val connection = request(url, userAgent, cookie, referer)
             if (rangeSupported) connection.setRequestProperty("Range", "bytes=$offset-${total - 1L}")
             try {
-                if (connection.responseCode !in 200..299) throw IllegalStateException("استجابة الخادم: ${connection.responseCode}")
+                val responseCode = connection.responseCode
+                if (rangeSupported && responseCode != HttpURLConnection.HTTP_PARTIAL) throw IllegalStateException("الخادم لم يسمح باستكمال التنزيل؛ ألغِ المهمة وابدأها من جديد")
+                if (!rangeSupported && responseCode !in 200..299) throw IllegalStateException("استجابة الخادم: $responseCode")
                 connection.inputStream.use { input ->
                     java.io.FileOutputStream(singlePart, offset > 0L).buffered().use { output ->
                         val buffer = ByteArray(64 * 1024)
