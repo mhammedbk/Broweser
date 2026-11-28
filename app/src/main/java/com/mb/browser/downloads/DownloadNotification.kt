@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.app.NotificationCompat
 
 object DownloadManagerRegistry {
     @Volatile var manager: SegmentedDownloadManager? = null
@@ -62,7 +61,7 @@ object DownloadNotification {
             }
         } else "جارٍ تجهيز تفاصيل الأجزاء…"
 
-        builder.setSmallIcon(com.mb.browser.R.mipmap.ic_launcher)
+        builder.setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(task.name)
             .setContentText("${task.status} · ${task.progress}% · ${format(task.downloaded)} / ${format(task.total)}")
             .setStyle(Notification.BigTextStyle().bigText(
