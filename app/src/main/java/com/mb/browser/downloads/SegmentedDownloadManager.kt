@@ -28,6 +28,10 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
+data class DownloadPart(val index: Int, val downloaded: Long, val total: Long, val speed: Long = 0L) {
+    val progress: Int get() = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+}
+
 data class DownloadTask(
     val id: String,
     val name: String,
@@ -37,7 +41,8 @@ data class DownloadTask(
     val total: Long,
     val speed: Long,
     val detail: String = "",
-    val output: String = ""
+    val output: String = "",
+    val parts: List<DownloadPart> = emptyList()
 )
 
 class SegmentedDownloadManager(private val context: Context) {
@@ -98,6 +103,7 @@ class SegmentedDownloadManager(private val context: Context) {
         jobs.remove(id)
         requests.remove(id)
         File(context.cacheDir, "mb_parts/$id").deleteRecursively()
+        DownloadNotification.remove(context, id)
         mutableTasks.value = mutableTasks.value.filterNot { it.id == id }
     }
 
@@ -130,7 +136,8 @@ class SegmentedDownloadManager(private val context: Context) {
         val downloaded = AtomicLong(existingBytes)
         val lastBytes = AtomicLong(0L)
         val lastTime = AtomicLong(System.currentTimeMillis())
-        fun report(status: String) {
+        val partSnapshots = ConcurrentHashMap<Int, DownloadPart>()
+        fun report(status: String, partIndex: Int = -1, partBytes: Long = 0L, partTotal: Long = 0L) {
             val now = System.currentTimeMillis()
             val bytes = downloaded.get()
             val elapsed = (now - lastTime.get()).coerceAtLeast(1L)
@@ -139,11 +146,19 @@ class SegmentedDownloadManager(private val context: Context) {
                 val previousTime = lastTime.getAndSet(now)
                 val speed = ((bytes - previous).coerceAtLeast(0L) * 1000L) / (now - previousTime).coerceAtLeast(1L)
                 val percent = if (total > 0L) ((bytes * 100L) / total).toInt().coerceIn(0, 100) else 0
-                updateById(id) { it.copy(status = status, progress = percent, downloaded = bytes, total = total, speed = speed) }
+                if (partIndex >= 0) partSnapshots[partIndex] = DownloadPart(partIndex, partBytes, partTotal)
+                updateById(id) { it.copy(status = status, progress = percent, downloaded = bytes, total = total, speed = speed, parts = partSnapshots.values.sortedBy { p -> p.index }) }
             }
         }
         val segmentCount = if (rangeSupported && total >= 2L * 1024L * 1024L) this.segmentCount else 1
-        updateById(id) { it.copy(status = if (segmentCount > 1) "جارٍ التنزيل عبر $segmentCount أجزاء" else "جارٍ التنزيل", total = total.coerceAtLeast(0L)) }
+        for (index in 0 until segmentCount) {
+            val partTotal = if (segmentCount == 1) total.coerceAtLeast(0L) else {
+                val size = (total + segmentCount - 1) / segmentCount
+                (minOf(total - 1L, (index + 1) * size - 1L) - index * size + 1L).coerceAtLeast(0L)
+            }
+            partSnapshots[index] = DownloadPart(index, File(partsDir, "part_$index").length(), partTotal)
+        }
+        updateById(id) { it.copy(status = if (segmentCount > 1) "جارٍ التنزيل عبر $segmentCount أجزاء" else "جارٍ التنزيل", total = total.coerceAtLeast(0L), parts = partSnapshots.values.sortedBy { p -> p.index }) }
         if (segmentCount > 1) {
             val segmentSize = (total + segmentCount - 1) / segmentCount
             coroutineScope {
@@ -169,7 +184,7 @@ class SegmentedDownloadManager(private val context: Context) {
                                     taskContext.ensureActive()
                                     output.write(buffer, 0, count)
                                     downloaded.addAndGet(count.toLong())
-                                    report("جارٍ تنزيل الجزء ${index + 1}/$segmentCount")
+                                    report("جارٍ تنزيل الجزء ${index + 1}/$segmentCount", index, part.length(), end - start + 1L)
                                 }
                             }
                         }
@@ -197,7 +212,7 @@ class SegmentedDownloadManager(private val context: Context) {
                             taskContext.ensureActive()
                             output.write(buffer, 0, count)
                             downloaded.addAndGet(count.toLong())
-                            report("جارٍ التنزيل")
+                            report("جارٍ التنزيل", 0, singlePart.length(), total.coerceAtLeast(0L))
                         }
                     }
                 }
@@ -206,7 +221,7 @@ class SegmentedDownloadManager(private val context: Context) {
         if (total > 0L && downloaded.get() != total) throw IllegalStateException("حجم الملف المستلم لا يطابق الحجم المعلن")
         val finalFile = saveMergedFile(name, partsDir, segmentCount)
         val finalSize = downloaded.get()
-        updateById(id) { it.copy(status = "اكتمل التنزيل", progress = 100, downloaded = finalSize, total = finalSize, speed = 0L, output = finalFile) }
+        updateById(id) { it.copy(status = "اكتمل التنزيل", progress = 100, downloaded = finalSize, total = finalSize, speed = 0L, output = finalFile, parts = it.parts.map { p -> p.copy(downloaded = p.total, speed = 0L) }) }
     }
 
     private fun request(url: String, userAgent: String?, cookie: String?, referer: String?): HttpURLConnection {
@@ -254,10 +269,13 @@ class SegmentedDownloadManager(private val context: Context) {
 
     private fun update(task: DownloadTask) {
         mutableTasks.value = listOf(task) + mutableTasks.value
+        DownloadNotification.show(context, task)
     }
 
     private fun updateById(id: String, transform: (DownloadTask) -> DownloadTask) {
-        mutableTasks.value = mutableTasks.value.map { if (it.id == id) transform(it) else it }
+        var changed: DownloadTask? = null
+        mutableTasks.value = mutableTasks.value.map { if (it.id == id) transform(it).also { updated -> changed = updated } else it }
+        changed?.let { DownloadNotification.show(context, it) }
     }
 
     fun close() { scope.cancel() }
