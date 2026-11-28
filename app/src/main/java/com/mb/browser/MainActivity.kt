@@ -2,8 +2,8 @@ package com.mb.browser
 
 import android.annotation.SuppressLint
 import android.os.Bundle
-import.webkit.WebView
-import.webkit.WebViewClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
