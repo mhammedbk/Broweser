@@ -338,7 +338,7 @@ private fun applyWebDarkMode(view: WebView, dark: Boolean) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
             WebSettingsCompat.setForceDarkStrategy(
                 settings,
-                if (dark) WebSettingsCompat.DARK_STRATEGY_WEB_THEME_DARKENING_ONLY
+                if (dark) WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
                 else WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY
             )
         }
@@ -347,11 +347,11 @@ private fun applyWebDarkMode(view: WebView, dark: Boolean) {
         WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, dark)
     }
     view.setBackgroundColor(if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.WHITE)
-    if (dark) {
-        view.evaluateJavascript("(function(){var s=document.getElementById('mb-browser-dark-style');if(!s){s=document.createElement('style');s.id='mb-browser-dark-style';document.documentElement.appendChild(s);}s.textContent=':root{color-scheme:dark!important}html,body{background-color:#0b1018!important;color:#e8edf5!important}input,textarea,select,button{color-scheme:dark}';})();", null)
-    } else {
-        view.evaluateJavascript("(function(){var s=document.getElementById('mb-browser-dark-style');if(s)s.remove();})();", null)
-    }
+    view.evaluateJavascript(
+        if (dark) "(function(){document.documentElement.style.colorScheme='dark';var m=document.querySelector('meta[name=color-scheme]');if(!m){m=document.createElement('meta');m.name='color-scheme';document.head.appendChild(m);}m.content='dark light';})();"
+        else "(function(){document.documentElement.style.colorScheme='';var m=document.querySelector('meta[name=color-scheme]');if(m)m.content='light dark';})();",
+        null
+    )
 }
 
 private fun normalizeUrl(input: String, engine: String): String {
