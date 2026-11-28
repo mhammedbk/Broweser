@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import java.net.URLDecoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,8 +119,12 @@ class SegmentedDownloadManager(private val context: Context) {
         }
         val rangeSupported: Boolean
         val total: Long
+        var responseDisposition = ""
+        var responseMime = ""
         try {
             val code = probe.responseCode
+            responseDisposition = probe.getHeaderField("Content-Disposition").orEmpty()
+            responseMime = probe.contentType.orEmpty()
             val contentRange = probe.getHeaderField("Content-Range")
             rangeSupported = code == HttpURLConnection.HTTP_PARTIAL && !contentRange.isNullOrBlank()
             total = if (rangeSupported) contentRange.substringAfterLast('/').toLongOrNull() ?: -1L
@@ -131,6 +137,8 @@ class SegmentedDownloadManager(private val context: Context) {
         } finally {
             probe.disconnect()
         }
+        val resolvedName = resolveDownloadName(name, url, responseDisposition, responseMime)
+        updateById(id) { it.copy(name = resolvedName) }
         val existingCount = if (rangeSupported && total >= 2L * 1024L * 1024L) segmentCount else 1
         val existingBytes = (0 until existingCount).sumOf { File(partsDir, "part_$it").length() }
         val downloaded = AtomicLong(existingBytes)
@@ -230,9 +238,26 @@ class SegmentedDownloadManager(private val context: Context) {
             } finally { connection.disconnect() }
         }
         if (total > 0L && downloaded.get() != total) throw IllegalStateException("حجم الملف المستلم لا يطابق الحجم المعلن")
-        val finalFile = saveMergedFile(name, partsDir, segmentCount)
+        val finalFile = saveMergedFile(resolvedName, partsDir, segmentCount)
         val finalSize = downloaded.get()
         updateById(id) { it.copy(status = "اكتمل التنزيل", progress = 100, downloaded = finalSize, total = finalSize, speed = 0L, output = finalFile, parts = it.parts.map { p -> p.copy(downloaded = p.total, speed = 0L) }) }
+    }
+
+    private fun resolveDownloadName(original: String, url: String, disposition: String, contentType: String): String {
+        val headerName = Regex("filename\\*?=(?:UTF-8''|utf-8'')?([^;]+)", RegexOption.IGNORE_CASE)
+            .find(disposition)?.groupValues?.getOrNull(1)?.trim()?.trim('"')
+            ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+        val urlName = runCatching { Uri.parse(url).lastPathSegment }.getOrNull()
+            ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+            ?.takeIf { it.contains('.') && !it.endsWith('.') }
+        val guessed = android.webkit.URLUtil.guessFileName(url, disposition, contentType)
+        var candidate = headerName?.takeIf { it.isNotBlank() } ?: guessed
+        if (candidate.isBlank() || candidate.substringAfterLast('.', "").equals("bin", true)) candidate = urlName ?: original
+        val extension = candidate.substringAfterLast('.', "").lowercase()
+        val mimeExtension = MimeTypeMap.getSingleton().getExtensionFromMimeType(contentType.substringBefore(';').trim())
+        if (extension.isBlank() && !mimeExtension.isNullOrBlank()) candidate += ".$mimeExtension"
+        if (candidate.substringAfterLast('.', "").equals("bin", true) && !urlName.isNullOrBlank()) candidate = urlName
+        return candidate.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "download" }
     }
 
     private fun request(url: String, userAgent: String?, cookie: String?, referer: String?): HttpURLConnection {
@@ -251,7 +276,9 @@ class SegmentedDownloadManager(private val context: Context) {
         if (Build.VERSION.SDK_INT >= 29) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                val extension = name.substringAfterLast(".", "").lowercase()
+                val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
                 put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MB Browser")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
