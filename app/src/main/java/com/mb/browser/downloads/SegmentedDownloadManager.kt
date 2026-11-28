@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -111,8 +112,9 @@ class SegmentedDownloadManager(private val context: Context) {
         updateById(id) { it.copy(status = if (segmentCount > 1) "جارٍ التنزيل عبر $segmentCount أجزاء" else "جارٍ التنزيل", total = total.coerceAtLeast(0L)) }
         if (segmentCount > 1) {
             val segmentSize = (total + segmentCount - 1) / segmentCount
+            coroutineScope {
             (0 until segmentCount).map { index ->
-                scope.async {
+                async {
                     val start = index * segmentSize
                     val end = minOf(total - 1L, start + segmentSize - 1L)
                     val part = File(partsDir, "part_$index")
@@ -140,6 +142,7 @@ class SegmentedDownloadManager(private val context: Context) {
                     } finally { connection.disconnect() }
                 }
             }.awaitAll()
+            }
         } else {
             val connection = request(url, userAgent, cookie, referer)
             try {
@@ -158,6 +161,7 @@ class SegmentedDownloadManager(private val context: Context) {
                 }
             } finally { connection.disconnect() }
         }
+        if (total > 0L && downloaded.get() != total) throw IllegalStateException("حجم الملف المستلم لا يطابق الحجم المعلن")
         val finalFile = saveMergedFile(name, partsDir, segmentCount)
         val finalSize = downloaded.get()
         updateById(id) { it.copy(status = "اكتمل التنزيل", progress = 100, downloaded = finalSize, total = finalSize, speed = 0L, output = finalFile) }
