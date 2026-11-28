@@ -173,8 +173,8 @@ private fun MBrowserApp() {
                 bottomBar = {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 8.dp) {
                         NavigationBarItem(selected = home && !showDownloads, onClick = { home = true; showDownloads = false; address = ""; currentUrl = "" }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("الرئيسية") })
-                        NavigationBarItem(selected = false, onClick = { if (canBack) { webView?.goBack(); syncNavigation(webView) } }, enabled = canBack, icon = { Icon(Icons.Default.ArrowBack, null) }, label = { Text("رجوع") })
-                        NavigationBarItem(selected = false, onClick = { if (canForward) { webView?.goForward(); syncNavigation(webView) } }, enabled = canForward, icon = { Icon(Icons.Default.ArrowForward, null) }, label = { Text("تقدم") })
+                        NavigationBarItem(selected = false, onClick = { if (webView?.canGoBack() == true) webView?.goBack() }, enabled = canBack, icon = { Icon(Icons.Default.ArrowBack, null) }, label = { Text("رجوع") })
+                        NavigationBarItem(selected = false, onClick = { if (webView?.canGoForward() == true) webView?.goForward() }, enabled = canForward, icon = { Icon(Icons.Default.ArrowForward, null) }, label = { Text("تقدم") })
                         NavigationBarItem(selected = showDownloads, onClick = { showDownloads = true; home = false }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("التنزيلات") })
                     }
                 }
@@ -204,14 +204,30 @@ private fun MBrowserApp() {
                                     override fun onReceivedTitle(view: WebView, title: String?) {
                                         pageTitle = title?.takeIf { it.isNotBlank() } ?: "MB Browser"
                                     }
+                                    override fun onProgressChanged(view: WebView, newProgress: Int) {
+                                        syncNavigation(view)
+                                    }
                                 }
                                 webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                        currentUrl = url
+                                        address = url
+                                        syncNavigation(view)
+                                    }
+                                    override fun onPageCommitVisible(view: WebView, url: String) {
+                                        syncNavigation(view)
+                                    }
                                     override fun onPageFinished(view: WebView, url: String) {
                                         currentUrl = url; address = url; pageTitle = view.title ?: url
                                         applyWebDarkMode(view, dark)
-                                        store.addHistory(pageTitle, url); syncNavigation(view)
+                                        store.addHistory(pageTitle, url)
+                                        view.post { syncNavigation(view) }
                                     }
-                                    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { syncNavigation(view) }
+                                    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                                        currentUrl = url
+                                        address = url
+                                        view.post { syncNavigation(view) }
+                                    }
                                 }
                                 setDownloadListener { url, userAgent, disposition, mime, _ ->
                                     val filename = URLUtil.guessFileName(url, disposition, mime)
@@ -317,10 +333,18 @@ private fun DownloadsScreen(items: List<DownloadTask>, manager: SegmentedDownloa
 
 private fun applyWebDarkMode(view: WebView, dark: Boolean) {
     val settings = view.settings
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+        WebSettingsCompat.setForceDark(settings, if (dark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+            WebSettingsCompat.setForceDarkStrategy(
+                settings,
+                if (dark) WebSettingsCompat.DARK_STRATEGY_WEB_THEME_DARKENING_ONLY
+                else WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY
+            )
+        }
+    }
     if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
         WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, dark)
-    } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
-        WebSettingsCompat.setForceDark(settings, if (dark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF)
     }
     view.setBackgroundColor(if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.WHITE)
     if (dark) {
