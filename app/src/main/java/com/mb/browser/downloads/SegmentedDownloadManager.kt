@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -70,6 +71,7 @@ class SegmentedDownloadManager(private val context: Context) {
     private suspend fun runDownload(
         id: String, url: String, name: String, userAgent: String?, cookie: String?, referer: String?, partsDir: File
     ) {
+        val taskContext = currentCoroutineContext()
         val probe = request(url, userAgent, cookie, referer).apply {
             requestMethod = "GET"
             setRequestProperty("Range", "bytes=0-0")
@@ -126,7 +128,7 @@ class SegmentedDownloadManager(private val context: Context) {
                                 val buffer = ByteArray(64 * 1024)
                                 var count: Int
                                 while (input.read(buffer).also { count = it } != -1) {
-                                    ensureActive()
+                                    taskContext.ensureActive()
                                     output.write(buffer, 0, count)
                                     downloaded.addAndGet(count.toLong())
                                     report("جارٍ تنزيل الجزء ${index + 1}/$segmentCount")
