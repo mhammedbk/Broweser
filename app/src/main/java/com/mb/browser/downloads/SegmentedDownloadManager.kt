@@ -137,6 +137,8 @@ class SegmentedDownloadManager(private val context: Context) {
         val lastBytes = AtomicLong(0L)
         val lastTime = AtomicLong(System.currentTimeMillis())
         val partSnapshots = ConcurrentHashMap<Int, DownloadPart>()
+        val partLastBytes = ConcurrentHashMap<Int, Long>()
+        val partLastTime = ConcurrentHashMap<Int, Long>()
         fun report(status: String, partIndex: Int = -1, partBytes: Long = 0L, partTotal: Long = 0L) {
             val now = System.currentTimeMillis()
             val bytes = downloaded.get()
@@ -146,7 +148,12 @@ class SegmentedDownloadManager(private val context: Context) {
                 val previousTime = lastTime.getAndSet(now)
                 val speed = ((bytes - previous).coerceAtLeast(0L) * 1000L) / (now - previousTime).coerceAtLeast(1L)
                 val percent = if (total > 0L) ((bytes * 100L) / total).toInt().coerceIn(0, 100) else 0
-                if (partIndex >= 0) partSnapshots[partIndex] = DownloadPart(partIndex, partBytes, partTotal)
+                if (partIndex >= 0) {
+                    val previousPartBytes = partLastBytes.put(partIndex, partBytes) ?: partBytes
+                    val previousPartTime = partLastTime.put(partIndex, now) ?: now
+                    val partSpeed = ((partBytes - previousPartBytes).coerceAtLeast(0L) * 1000L) / (now - previousPartTime).coerceAtLeast(1L)
+                    partSnapshots[partIndex] = DownloadPart(partIndex, partBytes, partTotal, partSpeed)
+                }
                 updateById(id) { it.copy(status = status, progress = percent, downloaded = bytes, total = total, speed = speed, parts = partSnapshots.values.sortedBy { p -> p.index }) }
             }
         }
@@ -190,6 +197,8 @@ class SegmentedDownloadManager(private val context: Context) {
                         }
                         val expected = end - start + 1L
                         if (part.length() != expected) throw IllegalStateException("لم يكتمل أحد أجزاء الملف")
+                        partSnapshots[index] = DownloadPart(index, part.length(), expected, 0L)
+                        updateById(id) { it.copy(parts = partSnapshots.values.sortedBy { p -> p.index }) }
                     } finally { connection.disconnect() }
                 }
             }.awaitAll()
@@ -216,6 +225,8 @@ class SegmentedDownloadManager(private val context: Context) {
                         }
                     }
                 }
+                partSnapshots[0] = DownloadPart(0, singlePart.length(), total.coerceAtLeast(0L), 0L)
+                updateById(id) { it.copy(parts = partSnapshots.values.sortedBy { p -> p.index }) }
             } finally { connection.disconnect() }
         }
         if (total > 0L && downloaded.get() != total) throw IllegalStateException("حجم الملف المستلم لا يطابق الحجم المعلن")
