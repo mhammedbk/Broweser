@@ -128,7 +128,7 @@ class SegmentedDownloadManager(private val context: Context) {
                                 val buffer = ByteArray(64 * 1024)
                                 var count: Int
                                 while (input.read(buffer).also { count = it } != -1) {
-                                    taskContext.taskContext.ensureActive()
+                                    taskContext.ensureActive()
                                     output.write(buffer, 0, count)
                                     downloaded.addAndGet(count.toLong())
                                     report("جارٍ تنزيل الجزء ${index + 1}/$segmentCount")
