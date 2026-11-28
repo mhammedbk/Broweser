@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,6 +62,9 @@ private fun MBrowserApp() {
     var dark by remember { mutableStateOf(store.darkMode) }
     var home by remember { mutableStateOf(true) }
     var showDownloads by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var segmentSetting by remember { mutableIntStateOf(downloader.segmentCount) }
+    var searchEngine by remember { mutableStateOf(store.searchEngine) }
     var address by remember { mutableStateOf("") }
     var currentUrl by remember { mutableStateOf("") }
     var pageTitle by remember { mutableStateOf("MB Browser") }
@@ -93,7 +97,7 @@ private fun MBrowserApp() {
     }
 
     fun openAddress(raw: String) {
-        val target = normalizeUrl(raw)
+        val target = normalizeUrl(raw, searchEngine)
         if (target.isNotBlank()) {
             currentUrl = target
             address = target
@@ -134,6 +138,7 @@ private fun MBrowserApp() {
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                                 keyboardActions = KeyboardActions(onGo = { openAddress(address) })
                             )
+                            IconButton(onClick = { showSettings = true }) { Icon(Icons.Default.Settings, "الإعدادات") }
                             IconButton(onClick = { dark = !dark; store.darkMode = dark }) {
                                 Text(if (dark) "☀" else "☾", style = MaterialTheme.typography.titleLarge)
                             }
@@ -159,7 +164,7 @@ private fun MBrowserApp() {
                 }
             ) { padding ->
                 when {
-                    showDownloads -> DownloadsScreen(downloads, modifier = Modifier.fillMaxSize().padding(padding))
+                    showDownloads -> DownloadsScreen(downloads, downloader, modifier = Modifier.fillMaxSize().padding(padding))
                     home -> HomeScreen(
                         bookmarks = store.bookmarks, history = store.history, onSearch = ::openAddress,
                         onOpen = ::openAddress, onRemoveBookmark = { store.removeBookmark(it) },
@@ -210,11 +215,25 @@ private fun MBrowserApp() {
                 }
             }
         }
+        if (showSettings) AlertDialog(
+            onDismissRequest = { showSettings = false }, title = { Text("إعدادات المتصفح") },
+            text = { Column {
+                Text("عدد أجزاء التحميل: $segmentSetting")
+                Slider(value = segmentSetting.toFloat(), onValueChange = { segmentSetting = it.toInt().coerceIn(1, 16) }, valueRange = 1f..16f, steps = 14)
+                Text("يُطبق التقسيم عندما يدعم الخادم التحميل المجزأ.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp)); Text("محرك البحث الافتراضي")
+                listOf("Google", "Bing", "DuckDuckGo", "Yahoo", "Brave").forEach { engine ->
+                    Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = searchEngine == engine, onClick = { searchEngine = engine }); Text(engine) }
+                }
+            } },
+            confirmButton = { TextButton(onClick = { downloader.segmentCount = segmentSetting; store.searchEngine = searchEngine; showSettings = false }) { Text("حفظ") } },
+            dismissButton = { TextButton(onClick = { showSettings = false }) { Text("إلغاء") } }
+        )
     }
 }
 
 @Composable
-private fun DownloadsScreen(items: List<DownloadTask>, modifier: Modifier = Modifier) {
+private fun DownloadsScreen(items: List<DownloadTask>, manager: SegmentedDownloadManager, modifier: Modifier = Modifier) {
     Column(modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
         Text("مدير التنزيلات", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("تقسيم ذكي للملفات المدعومة مع دمج تلقائي", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -250,6 +269,12 @@ private fun DownloadsScreen(items: List<DownloadTask>, modifier: Modifier = Modi
                             Text("${formatBytes(item.downloaded)} / ${formatBytes(item.total)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(if (item.speed > 0) "${formatBytes(item.speed)}/ث" else "—", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            if (item.status == "متوقف مؤقتاً" || item.status == "فشل التنزيل") TextButton(onClick = { manager.resume(item.id) }) { Text("استئناف") }
+                            else if (item.status != "اكتمل التنزيل" && item.status != "أُلغي التنزيل") TextButton(onClick = { manager.pause(item.id) }) { Text("إيقاف مؤقت") }
+                            if (item.status != "اكتمل التنزيل" && item.status != "أُلغي التنزيل") TextButton(onClick = { manager.cancel(item.id) }) { Text("إلغاء", color = MaterialTheme.colorScheme.error) }
+                            else TextButton(onClick = { manager.cancel(item.id) }) { Text("إزالة") }
+                        }
                         if (item.detail.isNotBlank()) Text(item.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                         if (item.output.isNotBlank()) Text("حُفظ الملف في التنزيلات", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
@@ -267,13 +292,17 @@ private fun applyWebDarkMode(settings: android.webkit.WebSettings, dark: Boolean
     }
 }
 
-private fun normalizeUrl(input: String): String {
+private fun normalizeUrl(input: String, engine: String): String {
     val value = input.trim()
     if (value.isBlank()) return ""
     val looksLikeUrl = value.startsWith("http://") || value.startsWith("https://") || (value.contains(".") && !value.contains(" "))
     return if (looksLikeUrl) {
         if (value.startsWith("http://") || value.startsWith("https://")) value else "https://$value"
-    } else "https://duckduckgo.com/?q=" + java.net.URLEncoder.encode(value, "UTF-8")
+    } else {
+        val q = java.net.URLEncoder.encode(value, "UTF-8")
+        val base = when (engine) { "Google" -> "https://www.google.com/search?q="; "Bing" -> "https://www.bing.com/search?q="; "Yahoo" -> "https://search.yahoo.com/search?p="; "Brave" -> "https://search.brave.com/search?q="; else -> "https://duckduckgo.com/?q=" }
+        base + q
+    }
 }
 
 private fun formatBytes(bytes: Long): String {

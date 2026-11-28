@@ -11,6 +11,10 @@ class BrowserStore(context: Context) {
         get() = prefs.getBoolean("dark_mode", false)
         set(value) { prefs.edit().putBoolean("dark_mode", value).apply() }
 
+    var searchEngine: String
+        get() = prefs.getString("search_engine", "DuckDuckGo") ?: "DuckDuckGo"
+        set(value) { prefs.edit().putString("search_engine", value).apply() }
+
     var downloadIds: List<Long>
         get() = prefs.getString("download_ids", "").orEmpty().split(",").mapNotNull { it.toLongOrNull() }
         set(value) { prefs.edit().putString("download_ids", value.joinToString(",")).apply() }

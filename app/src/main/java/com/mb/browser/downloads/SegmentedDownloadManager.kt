@@ -45,29 +45,61 @@ class SegmentedDownloadManager(private val context: Context) {
     private val mutableTasks = MutableStateFlow<List<DownloadTask>>(emptyList())
     val tasks: StateFlow<List<DownloadTask>> = mutableTasks.asStateFlow()
     private val jobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val paused = ConcurrentHashMap.newKeySet<String>()
+    private val requests = ConcurrentHashMap<String, List<String?>>()
+    private val prefs = context.getSharedPreferences("mb_download_settings", Context.MODE_PRIVATE)
+    var segmentCount: Int
+        get() = prefs.getInt("segment_count", 4).coerceIn(1, 16)
+        set(value) { prefs.edit().putInt("segment_count", value.coerceIn(1, 16)).apply() }
 
     fun start(url: String, name: String, userAgent: String?, cookie: String?, referer: String?) {
         val id = UUID.randomUUID().toString()
+        requests[id] = listOf(url, name, userAgent, cookie, referer)
         update(DownloadTask(id, name, "يتم تجهيز التنزيل…", 0, 0, 0, 0))
+        launchTask(id)
+    }
+
+    private fun launchTask(id: String) {
+        if (jobs.containsKey(id)) return
+        val args = requests[id] ?: return
         val job = scope.launch {
-            val partsDir = File(context.cacheDir, "mb_parts/$id")
+            val dir = File(context.cacheDir, "mb_parts/$id")
             try {
-                partsDir.mkdirs()
-                runDownload(id, url, name, userAgent, cookie, referer, partsDir)
+                dir.mkdirs()
+                runDownload(id, args[0]!!, args[1]!!, args[2], args[3], args[4], dir)
             } catch (cancelled: CancellationException) {
-                updateById(id) { it.copy(status = "تم إيقاف التنزيل", speed = 0L) }
+                if (paused.contains(id)) updateById(id) { it.copy(status = "متوقف مؤقتاً", speed = 0L) }
+                else updateById(id) { it.copy(status = "أُلغي التنزيل", speed = 0L) }
                 throw cancelled
             } catch (error: Exception) {
                 updateById(id) { it.copy(status = "فشل التنزيل", detail = error.message ?: "تعذر إكمال الملف", speed = 0L) }
             } finally {
                 jobs.remove(id)
-                partsDir.deleteRecursively()
             }
         }
         jobs[id] = job
     }
 
-    fun cancel(id: String) { jobs[id]?.cancel() }
+    fun pause(id: String) {
+        if (jobs.containsKey(id)) { paused.add(id); jobs[id]?.cancel() }
+    }
+
+    fun resume(id: String) {
+        if (requests.containsKey(id) && !jobs.containsKey(id)) {
+            paused.remove(id)
+            updateById(id) { it.copy(status = "جارٍ الاستئناف", detail = "", speed = 0L) }
+            launchTask(id)
+        }
+    }
+
+    fun cancel(id: String) {
+        paused.remove(id)
+        jobs[id]?.cancel()
+        jobs.remove(id)
+        requests.remove(id)
+        File(context.cacheDir, "mb_parts/$id").deleteRecursively()
+        mutableTasks.value = mutableTasks.value.filterNot { it.id == id }
+    }
 
     private suspend fun runDownload(
         id: String, url: String, name: String, userAgent: String?, cookie: String?, referer: String?, partsDir: File
@@ -93,7 +125,9 @@ class SegmentedDownloadManager(private val context: Context) {
         } finally {
             probe.disconnect()
         }
-        val downloaded = AtomicLong(0L)
+        val existingCount = if (rangeSupported && total >= 2L * 1024L * 1024L) segmentCount else 1
+        val existingBytes = (0 until existingCount).sumOf { File(partsDir, "part_$it").length() }
+        val downloaded = AtomicLong(existingBytes)
         val lastBytes = AtomicLong(0L)
         val lastTime = AtomicLong(System.currentTimeMillis())
         fun report(status: String) {
@@ -108,7 +142,7 @@ class SegmentedDownloadManager(private val context: Context) {
                 updateById(id) { it.copy(status = status, progress = percent, downloaded = bytes, total = total, speed = speed) }
             }
         }
-        val segmentCount = if (rangeSupported && total >= 2L * 1024L * 1024L) 4 else 1
+        val segmentCount = if (rangeSupported && total >= 2L * 1024L * 1024L) this.segmentCount else 1
         updateById(id) { it.copy(status = if (segmentCount > 1) "جارٍ التنزيل عبر $segmentCount أجزاء" else "جارٍ التنزيل", total = total.coerceAtLeast(0L)) }
         if (segmentCount > 1) {
             val segmentSize = (total + segmentCount - 1) / segmentCount
@@ -118,15 +152,17 @@ class SegmentedDownloadManager(private val context: Context) {
                     val start = index * segmentSize
                     val end = minOf(total - 1L, start + segmentSize - 1L)
                     val part = File(partsDir, "part_$index")
+                    val offset = part.length()
+                    if (offset >= end - start + 1L) return@async
                     val connection = request(url, userAgent, cookie, referer).apply {
-                        setRequestProperty("Range", "bytes=$start-$end")
+                        setRequestProperty("Range", "bytes=${start + offset}-$end")
                     }
                     try {
                         if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL) {
                             throw IllegalStateException("الخادم رفض تقسيم الملف؛ أعد المحاولة بتنزيل عادي")
                         }
                         connection.inputStream.use { input ->
-                            part.outputStream().buffered().use { output ->
+                            java.io.FileOutputStream(part, offset > 0L).buffered().use { output ->
                                 val buffer = ByteArray(64 * 1024)
                                 var count: Int
                                 while (input.read(buffer).also { count = it } != -1) {
@@ -144,11 +180,15 @@ class SegmentedDownloadManager(private val context: Context) {
             }.awaitAll()
             }
         } else {
+            val singlePart = File(partsDir, "part_0")
+            val offset = if (rangeSupported) singlePart.length() else 0L
+            if (!rangeSupported && singlePart.exists()) singlePart.delete()
             val connection = request(url, userAgent, cookie, referer)
+            if (rangeSupported) connection.setRequestProperty("Range", "bytes=$offset-${total - 1L}")
             try {
                 if (connection.responseCode !in 200..299) throw IllegalStateException("استجابة الخادم: ${connection.responseCode}")
                 connection.inputStream.use { input ->
-                    File(partsDir, "part_0").outputStream().buffered().use { output ->
+                    java.io.FileOutputStream(singlePart, offset > 0L).buffered().use { output ->
                         val buffer = ByteArray(64 * 1024)
                         var count: Int
                         while (input.read(buffer).also { count = it } != -1) {
