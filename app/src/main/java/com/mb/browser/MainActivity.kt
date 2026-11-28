@@ -1,11 +1,8 @@
 package com.mb.browser
 
 import android.annotation.SuppressLint
-import android.app.DownloadManager
 import android.content.Context
-import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
@@ -27,22 +24,25 @@ import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
+import com.mb.browser.downloads.DownloadTask
+import com.mb.browser.downloads.SegmentedDownloadManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,34 +51,40 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class DownloadItem(val id: Long, val name: String, val status: String, val progress: Int, val detail: String)
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun MBrowserApp() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val store = remember { BrowserStore(context) }
-    val manager = remember { context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager }
+    val downloader = remember { SegmentedDownloadManager(context.applicationContext) }
+    val tasks by downloader.tasks.collectAsState()
     var dark by remember { mutableStateOf(store.darkMode) }
     var home by remember { mutableStateOf(true) }
     var showDownloads by remember { mutableStateOf(false) }
     var address by remember { mutableStateOf("") }
     var currentUrl by remember { mutableStateOf("") }
     var pageTitle by remember { mutableStateOf("MB Browser") }
-    var refreshKey by remember { mutableIntStateOf(0) }
-    var downloads by remember { mutableStateOf(emptyList<DownloadItem>()) }
-    var downloadIds by remember { mutableStateOf(store.downloadIds) }
+    var downloads by remember { mutableStateOf(emptyList<DownloadTask>()) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var canBack by remember { mutableStateOf(false) }
     var canForward by remember { mutableStateOf(false) }
     val colors = if (dark) darkColorScheme(
-        primary = androidx.compose.ui.graphics.Color(0xFF9CC7FF),
-        surface = androidx.compose.ui.graphics.Color(0xFF151A22),
-        background = androidx.compose.ui.graphics.Color(0xFF10141B)
+        primary = Color(0xFF9FC5FF), onPrimary = Color(0xFF062F5C),
+        secondary = Color(0xFFB8C9E5), onSecondary = Color(0xFF23364D),
+        tertiary = Color(0xFFD5B8FF), background = Color(0xFF0B1018),
+        surface = Color(0xFF121A25), surfaceVariant = Color(0xFF202B39),
+        onSurface = Color(0xFFE8EDF5), onSurfaceVariant = Color(0xFFB0BDCE),
+        primaryContainer = Color(0xFF17365B), onPrimaryContainer = Color(0xFFD8E8FF),
+        secondaryContainer = Color(0xFF29384A), onSecondaryContainer = Color(0xFFDCE7F5),
+        outline = Color(0xFF526174)
     ) else lightColorScheme(
-        primary = androidx.compose.ui.graphics.Color(0xFF245B9E),
-        surface = androidx.compose.ui.graphics.Color(0xFFF9FAFC),
-        background = androidx.compose.ui.graphics.Color(0xFFF3F6FA)
+        primary = Color(0xFF245B9E), onPrimary = Color.White,
+        secondary = Color(0xFF52677F), tertiary = Color(0xFF6550A4),
+        background = Color(0xFFF3F6FB), surface = Color(0xFFFFFFFF),
+        surfaceVariant = Color(0xFFE8EEF6), onSurface = Color(0xFF172334),
+        onSurfaceVariant = Color(0xFF586A80), primaryContainer = Color(0xFFDCEAFF),
+        onPrimaryContainer = Color(0xFF102F52), secondaryContainer = Color(0xFFE3EAF3),
+        onSecondaryContainer = Color(0xFF25384E), outline = Color(0xFF8493A5)
     )
 
     fun syncNavigation(view: WebView?) {
@@ -97,33 +103,8 @@ private fun MBrowserApp() {
         }
     }
 
-    fun refreshDownloads() {
-        val result = mutableListOf<DownloadItem>()
-        downloadIds.forEach { id ->
-            manager.query(DownloadManager.Query().setFilterById(id))?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val name = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)) ?: "Download"
-                    val statusCode = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                    val total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                    val done = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                    val status = when (statusCode) {
-                        DownloadManager.STATUS_PENDING -> "بانتظار البدء"
-                        DownloadManager.STATUS_RUNNING -> "جارٍ التنزيل"
-                        DownloadManager.STATUS_PAUSED -> "متوقف مؤقتاً"
-                        DownloadManager.STATUS_SUCCESSFUL -> "اكتمل التنزيل"
-                        DownloadManager.STATUS_FAILED -> "فشل التنزيل"
-                        else -> "غير معروف"
-                    }
-                    val percent = if (total > 0) (done * 100 / total).toInt() else 0
-                    result += DownloadItem(id, name, status, percent, if (total > 0) "${formatBytes(done)} من ${formatBytes(total)}" else "")
-                }
-            }
-        }
-        downloads = result.reversed()
-    }
-
-    LaunchedEffect(showDownloads, downloadIds) {
-        if (showDownloads) while (true) { refreshDownloads(); delay(1000) }
+    LaunchedEffect(downloader) {
+        downloader.tasks.collectLatest { downloads = it }
     }
 
     BackHandler(enabled = !home || showDownloads) {
@@ -135,70 +116,60 @@ private fun MBrowserApp() {
     }
 
     MaterialTheme(colorScheme = colors) {
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            topBar = {
-                Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(13.dp), modifier = Modifier.size(38.dp)) {
-                            Box(contentAlignment = Alignment.Center) { Text("MB", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold) }
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                topBar = {
+                    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(42.dp)) {
+                                Box(contentAlignment = Alignment.Center) { Text("MB", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium) }
+                            }
+                            OutlinedTextField(
+                                value = address, onValueChange = { address = it }, modifier = Modifier.weight(1f),
+                                singleLine = true, shape = RoundedCornerShape(20.dp),
+                                leadingIcon = { Icon(Icons.Default.Search, null) },
+                                trailingIcon = { IconButton(onClick = { if (currentUrl.isNotBlank()) webView?.reload() }) { Icon(Icons.Default.Refresh, "تحديث الصفحة") } },
+                                placeholder = { Text("ابحث أو اكتب عنوان موقع") },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(onGo = { openAddress(address) })
+                            )
+                            IconButton(onClick = { dark = !dark; store.darkMode = dark }) {
+                                Text(if (dark) "☀" else "☾", style = MaterialTheme.typography.titleLarge)
+                            }
                         }
-                        OutlinedTextField(
-                            value = address,
-                            onValueChange = { address = it },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            shape = RoundedCornerShape(18.dp),
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                            placeholder = { Text("ابحث أو اكتب عنوان موقع") },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(onGo = { openAddress(address) })
-                        )
-                        IconButton(onClick = { dark = !dark; store.darkMode = dark }) {
-                            Text(if (dark) "☀" else "☾", style = MaterialTheme.typography.titleLarge)
+                        if (!home && !showDownloads) {
+                            Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(pageTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                TextButton(onClick = { if (currentUrl.isNotBlank()) store.addBookmark(pageTitle, currentUrl) }) {
+                                    Icon(Icons.Default.Bookmark, null, modifier = Modifier.size(17.dp))
+                                    Spacer(Modifier.width(4.dp)); Text("حفظ")
+                                }
+                            }
                         }
                     }
-                    if (!home && !showDownloads) {
-                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(pageTitle, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TextButton(onClick = {
-                                val url = currentUrl
-                                if (url.isNotBlank()) store.addBookmark(pageTitle, url)
-                            }) { Icon(Icons.Default.Bookmark, null, modifier = Modifier.size(17.dp)); Spacer(Modifier.width(4.dp)); Text("حفظ") }
-                        }
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 8.dp) {
+                        NavigationBarItem(selected = home && !showDownloads, onClick = { home = true; showDownloads = false; address = ""; currentUrl = "" }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("الرئيسية") })
+                        NavigationBarItem(selected = false, onClick = { if (canBack) { webView?.goBack(); syncNavigation(webView) } }, enabled = canBack, icon = { Icon(Icons.Default.ArrowBack, null) }, label = { Text("رجوع") })
+                        NavigationBarItem(selected = false, onClick = { if (canForward) { webView?.goForward(); syncNavigation(webView) } }, enabled = canForward, icon = { Icon(Icons.Default.ArrowForward, null) }, label = { Text("تقدم") })
+                        NavigationBarItem(selected = showDownloads, onClick = { showDownloads = true; home = false }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("التنزيلات") })
                     }
                 }
-            },
-            bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    NavigationBarItem(selected = home && !showDownloads, onClick = { home = true; showDownloads = false; address = ""; currentUrl = "" }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("الرئيسية") })
-                    NavigationBarItem(selected = false, onClick = { if (canBack) { webView?.goBack(); syncNavigation(webView) } }, enabled = canBack, icon = { Icon(Icons.Default.ArrowBack, null) }, label = { Text("رجوع") })
-                    NavigationBarItem(selected = false, onClick = { if (canForward) { webView?.goForward(); syncNavigation(webView) } }, enabled = canForward, icon = { Icon(Icons.Default.ArrowForward, null) }, label = { Text("تقدم") })
-                    NavigationBarItem(selected = showDownloads, onClick = { showDownloads = true; home = false; refreshDownloads() }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("التنزيلات") })
-                    NavigationBarItem(selected = false, onClick = { webView?.reload(); refreshKey++ }, icon = { Icon(Icons.Default.Refresh, null) }, label = { Text("تحديث") })
-                }
-            }
-        ) { padding ->
-            when {
-                showDownloads -> DownloadsScreen(downloads, onRemove = { id ->
-                    manager.remove(id)
-                    downloadIds = downloadIds.filterNot { it == id }
-                    store.downloadIds = downloadIds
-                    refreshDownloads()
-                }, modifier = Modifier.fillMaxSize().padding(padding))
-                home -> HomeScreen(
-                    bookmarks = store.bookmarks,
-                    history = store.history,
-                    onSearch = ::openAddress,
-                    onOpen = ::openAddress,
-                    onRemoveBookmark = { store.removeBookmark(it) },
-                    modifier = Modifier.fillMaxSize().padding(padding)
-                )
-                else -> key(refreshKey) {
-                    AndroidView(
+            ) { padding ->
+                when {
+                    showDownloads -> DownloadsScreen(downloads, modifier = Modifier.fillMaxSize().padding(padding))
+                    home -> HomeScreen(
+                        bookmarks = store.bookmarks, history = store.history, onSearch = ::openAddress,
+                        onOpen = ::openAddress, onRemoveBookmark = { store.removeBookmark(it) },
+                        modifier = Modifier.fillMaxSize().padding(padding)
+                    )
+                    else -> AndroidView(
                         modifier = Modifier.fillMaxSize().padding(padding),
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                setBackgroundColor(if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.WHITE)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.loadsImagesAutomatically = true
@@ -207,6 +178,7 @@ private fun MBrowserApp() {
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
                                 settings.javaScriptCanOpenWindowsAutomatically = false
+                                applyWebDarkMode(settings, dark)
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onReceivedTitle(view: WebView, title: String?) {
                                         pageTitle = title?.takeIf { it.isNotBlank() } ?: "MB Browser"
@@ -214,38 +186,26 @@ private fun MBrowserApp() {
                                 }
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageFinished(view: WebView, url: String) {
-                                        currentUrl = url
-                                        address = url
-                                        pageTitle = view.title ?: url
-                                        store.addHistory(pageTitle, url)
-                                        syncNavigation(view)
+                                        currentUrl = url; address = url; pageTitle = view.title ?: url
+                                        store.addHistory(pageTitle, url); syncNavigation(view)
                                     }
                                     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { syncNavigation(view) }
                                 }
                                 setDownloadListener { url, userAgent, disposition, mime, _ ->
-                                    try {
-                                        val filename = URLUtil.guessFileName(url, disposition, mime)
-                                        val request = DownloadManager.Request(Uri.parse(url))
-                                            .setTitle(filename)
-                                            .setDescription("MB Browser")
-                                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                            .setAllowedOverMetered(true)
-                                            .setAllowedOverRoaming(false)
-                                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-                                        if (!mime.isNullOrBlank()) request.setMimeType(mime)
-                                        if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
-                                        CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
-                                        val id = manager.enqueue(request)
-                                        downloadIds = downloadIds + id
-                                        store.downloadIds = downloadIds
-                                        showDownloads = true
-                                    } catch (_: Exception) { }
+                                    val filename = URLUtil.guessFileName(url, disposition, mime)
+                                    val cookie = CookieManager.getInstance().getCookie(url)
+                                    downloader.start(url, filename, userAgent, cookie, currentUrl)
+                                    showDownloads = true
                                 }
                                 loadUrl(currentUrl)
                                 webView = this
                             }
                         },
-                        update = { webView = it }
+                        update = { view ->
+                            webView = view
+                            view.setBackgroundColor(if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.WHITE)
+                            applyWebDarkMode(view.settings, dark)
+                        }
                     )
                 }
             }
@@ -254,46 +214,56 @@ private fun MBrowserApp() {
 }
 
 @Composable
-private fun DownloadsScreen(items: List<DownloadItem>, onRemove: (Long) -> Unit, modifier: Modifier = Modifier) {
-    Column(modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+private fun DownloadsScreen(items: List<DownloadTask>, modifier: Modifier = Modifier) {
+    Column(modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
         Text("مدير التنزيلات", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("${items.size} عناصر في القائمة", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("تقسيم ذكي للملفات المدعومة مع دمج تلقائي", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(14.dp))
         if (items.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.Download, null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(8.dp))
+                    Icon(Icons.Default.Download, null, modifier = Modifier.size(52.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(10.dp))
                     Text("لا توجد تنزيلات حتى الآن", style = MaterialTheme.typography.titleMedium)
-                    Text("ستظهر الملفات التي تنزّلها من المواقع هنا", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("ابدأ تنزيل ملف من أي موقع وسيظهر هنا", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        } else LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        } else LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(items, key = { it.id }) { item ->
-                Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp)) {
+                Card(shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
-                                Icon(Icons.Default.Download, null, modifier = Modifier.padding(10.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                            Surface(shape = RoundedCornerShape(13.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                                Icon(Icons.Default.Download, null, modifier = Modifier.padding(11.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
                             }
-                            Spacer(Modifier.width(10.dp))
+                            Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(item.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(item.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            TextButton(onClick = { onRemove(item.id) }) { Text("إزالة") }
+                            Text("${item.progress}%", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
-                        Spacer(Modifier.height(12.dp))
-                        LinearProgressIndicator(progress = { item.progress / 100f }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
-                        Spacer(Modifier.height(5.dp))
+                        Spacer(Modifier.height(14.dp))
+                        LinearProgressIndicator(progress = { item.progress / 100f }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape))
+                        Spacer(Modifier.height(9.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(item.detail, style = MaterialTheme.typography.labelSmall)
-                            Text("${item.progress}%", style = MaterialTheme.typography.labelSmall)
+                            Text("${formatBytes(item.downloaded)} / ${formatBytes(item.total)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(if (item.speed > 0) "${formatBytes(item.speed)}/ث" else "—", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         }
+                        if (item.detail.isNotBlank()) Text(item.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        if (item.output.isNotBlank()) Text("حُفظ الملف في التنزيلات", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
         }
+    }
+}
+
+private fun applyWebDarkMode(settings: android.webkit.WebSettings, dark: Boolean) {
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+        WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, dark)
+    } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+        WebSettingsCompat.setForceDark(settings, if (dark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF)
     }
 }
 
