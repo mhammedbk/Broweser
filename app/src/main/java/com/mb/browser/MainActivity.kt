@@ -3,6 +3,8 @@ package com.mb.browser
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Bundle
+import android.os.Build
+import android.content.pm.PackageManager
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
@@ -42,12 +44,16 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.mb.browser.downloads.DownloadTask
 import com.mb.browser.downloads.SegmentedDownloadManager
+import com.mb.browser.downloads.DownloadManagerRegistry
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 410)
+        }
         setContent { MBrowserApp() }
     }
 }
@@ -57,7 +63,7 @@ class MainActivity : ComponentActivity() {
 private fun MBrowserApp() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val store = remember { BrowserStore(context) }
-    val downloader = remember { SegmentedDownloadManager(context.applicationContext) }
+    val downloader = remember { SegmentedDownloadManager(context.applicationContext).also { DownloadManagerRegistry.manager = it } }
     val tasks by downloader.tasks.collectAsState()
     var dark by remember { mutableStateOf(store.darkMode) }
     var home by remember { mutableStateOf(true) }
@@ -183,7 +189,7 @@ private fun MBrowserApp() {
                                 settings.builtInZoomControls = true
                                 settings.displayZoomControls = false
                                 settings.javaScriptCanOpenWindowsAutomatically = false
-                                applyWebDarkMode(settings, dark)
+                                applyWebDarkMode(this, dark)
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onReceivedTitle(view: WebView, title: String?) {
                                         pageTitle = title?.takeIf { it.isNotBlank() } ?: "MB Browser"
@@ -192,6 +198,7 @@ private fun MBrowserApp() {
                                 webViewClient = object : WebViewClient() {
                                     override fun onPageFinished(view: WebView, url: String) {
                                         currentUrl = url; address = url; pageTitle = view.title ?: url
+                                        applyWebDarkMode(view, dark)
                                         store.addHistory(pageTitle, url); syncNavigation(view)
                                     }
                                     override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) { syncNavigation(view) }
@@ -209,7 +216,7 @@ private fun MBrowserApp() {
                         update = { view ->
                             webView = view
                             view.setBackgroundColor(if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.WHITE)
-                            applyWebDarkMode(view.settings, dark)
+                            applyWebDarkMode(view, dark)
                         }
                     )
                 }
@@ -275,6 +282,20 @@ private fun DownloadsScreen(items: List<DownloadTask>, manager: SegmentedDownloa
                             if (item.status != "اكتمل التنزيل" && item.status != "أُلغي التنزيل") TextButton(onClick = { manager.cancel(item.id) }) { Text("إلغاء", color = MaterialTheme.colorScheme.error) }
                             else TextButton(onClick = { manager.cancel(item.id) }) { Text("إزالة") }
                         }
+                        if (item.parts.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text("تفاصيل الأجزاء (${item.parts.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(6.dp))
+                            item.parts.forEach { part ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("الجزء ${part.index + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                                        Text("${part.progress}% · ${formatBytes(part.downloaded)} / ${formatBytes(part.total)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    LinearProgressIndicator(progress = { part.progress / 100f }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape))
+                                }
+                            }
+                        }
                         if (item.detail.isNotBlank()) Text(item.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                         if (item.output.isNotBlank()) Text("حُفظ الملف في التنزيلات", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
@@ -284,11 +305,18 @@ private fun DownloadsScreen(items: List<DownloadTask>, manager: SegmentedDownloa
     }
 }
 
-private fun applyWebDarkMode(settings: android.webkit.WebSettings, dark: Boolean) {
+private fun applyWebDarkMode(view: WebView, dark: Boolean) {
+    val settings = view.settings
     if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
         WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, dark)
     } else if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
         WebSettingsCompat.setForceDark(settings, if (dark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF)
+    }
+    view.setBackgroundColor(if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.WHITE)
+    if (dark) {
+        view.evaluateJavascript("(function(){var s=document.getElementById('mb-browser-dark-style');if(!s){s=document.createElement('style');s.id='mb-browser-dark-style';document.documentElement.appendChild(s);}s.textContent=':root{color-scheme:dark!important}html,body{background-color:#0b1018!important;color:#e8edf5!important}input,textarea,select,button{color-scheme:dark}';})();", null)
+    } else {
+        view.evaluateJavascript("(function(){var s=document.getElementById('mb-browser-dark-style');if(s)s.remove();})();", null)
     }
 }
 
