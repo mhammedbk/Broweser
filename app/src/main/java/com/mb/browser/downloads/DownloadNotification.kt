@@ -59,7 +59,7 @@ object DownloadNotification {
             .setContentTitle(task.name)
             .setContentText("${task.status} · ${task.progress}% · ${format(task.downloaded)} / ${format(task.total)}")
             .setStyle(Notification.BigTextStyle().bigText(
-                "${task.status}\n${format(task.downloaded)} من ${format(task.total)} · ${format(task.speed)}/ث\n$partSummary"
+                "${task.status}\n${format(task.downloaded)} من ${format(task.total)} · ${format(task.speed)}/ث"
             ))
             .setProgress(100, task.progress.coerceIn(0, 100), task.total <= 0)
             .setOnlyAlertOnce(true)
