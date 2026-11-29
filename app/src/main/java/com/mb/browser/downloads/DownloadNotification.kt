@@ -55,12 +55,6 @@ object DownloadNotification {
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL_ID)
             else Notification.Builder(context)
 
-        val partSummary = if (task.parts.isNotEmpty()) {
-            "الأجزاء: " + task.parts.joinToString(" · ") { p ->
-                "${p.index + 1}: ${p.progress}%"
-            }
-        } else "جارٍ تجهيز تفاصيل الأجزاء…"
-
         builder.setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(task.name)
             .setContentText("${task.status} · ${task.progress}% · ${format(task.downloaded)} / ${format(task.total)}")
