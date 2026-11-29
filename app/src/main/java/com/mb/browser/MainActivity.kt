@@ -2,6 +2,7 @@ package com.mb.browser
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.UiModeManager
 import android.view.View
 import android.content.Context
 import android.os.Bundle
@@ -100,8 +101,9 @@ private fun MBrowserApp() {
     )
 
     fun syncNavigation(view: WebView?) {
-        canBack = view?.canGoBack() == true
-        canForward = view?.canGoForward() == true
+        val history = view?.copyBackForwardList()
+        canBack = history != null && history.currentIndex > 0
+        canForward = history != null && history.currentIndex >= 0 && history.currentIndex < history.size - 1
     }
 
     fun openAddress(raw: String) {
@@ -122,7 +124,7 @@ private fun MBrowserApp() {
     BackHandler(enabled = !home || showDownloads) {
         when {
             showDownloads -> showDownloads = false
-            webView?.canGoBack() == true -> { webView?.goBack(); syncNavigation(webView) }
+            webView?.canGoBack() == true -> { webView?.let { view -> view.post { if (view.canGoBack()) view.goBack(); view.postDelayed({ syncNavigation(view) }, 180) } } }
             else -> { home = true; currentUrl = ""; address = "" }
         }
     }
@@ -130,6 +132,10 @@ private fun MBrowserApp() {
     MaterialTheme(colorScheme = colors) {
         androidx.compose.runtime.SideEffect {
             val window = (context as? Activity)?.window
+            if (Build.VERSION.SDK_INT >= 31) {
+                val uiMode = context.getSystemService(UiModeManager::class.java)
+                uiMode?.setApplicationNightMode(if (dark) UiModeManager.MODE_NIGHT_YES else UiModeManager.MODE_NIGHT_NO)
+            }
             if (window != null) {
                 window.statusBarColor = if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.rgb(243, 246, 251)
                 window.navigationBarColor = if (dark) android.graphics.Color.rgb(18, 26, 37) else android.graphics.Color.WHITE
@@ -173,8 +179,8 @@ private fun MBrowserApp() {
                 bottomBar = {
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 8.dp) {
                         NavigationBarItem(selected = home && !showDownloads, onClick = { home = true; showDownloads = false; address = ""; currentUrl = "" }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("الرئيسية") })
-                        NavigationBarItem(selected = false, onClick = { if (webView?.canGoBack() == true) webView?.goBack() }, enabled = canBack, icon = { Icon(Icons.Default.ArrowBack, null) }, label = { Text("رجوع") })
-                        NavigationBarItem(selected = false, onClick = { if (webView?.canGoForward() == true) webView?.goForward() }, enabled = canForward, icon = { Icon(Icons.Default.ArrowForward, null) }, label = { Text("تقدم") })
+                        NavigationBarItem(selected = false, onClick = { webView?.let { view -> view.post { if (view.canGoBack()) view.goBack(); view.postDelayed({ syncNavigation(view) }, 180) } } }, enabled = canBack, icon = { Icon(Icons.Default.ArrowBack, null) }, label = { Text("رجوع") })
+                        NavigationBarItem(selected = false, onClick = { webView?.let { view -> view.post { if (view.canGoForward()) view.goForward(); view.postDelayed({ syncNavigation(view) }, 180) } } }, enabled = canForward, icon = { Icon(Icons.Default.ArrowForward, null) }, label = { Text("تقدم") })
                         NavigationBarItem(selected = showDownloads, onClick = { showDownloads = true; home = false }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("التنزيلات") })
                     }
                 }
@@ -189,7 +195,7 @@ private fun MBrowserApp() {
                     else -> AndroidView(
                         modifier = Modifier.fillMaxSize().padding(padding),
                         factory = { ctx ->
-                            WebView(ctx).apply {
+                            (webView ?: WebView(ctx)).apply {
                                 setBackgroundColor(if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.WHITE)
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
@@ -235,7 +241,7 @@ private fun MBrowserApp() {
                                     downloader.start(url, filename, userAgent, cookie, currentUrl)
                                     showDownloads = true
                                 }
-                                loadUrl(currentUrl)
+                                if (url != currentUrl && currentUrl.isNotBlank()) loadUrl(currentUrl)
                                 webView = this
                             }
                         },
@@ -338,7 +344,7 @@ private fun applyWebDarkMode(view: WebView, dark: Boolean) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
             WebSettingsCompat.setForceDarkStrategy(
                 settings,
-                if (dark) WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
+                if (dark) WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY
                 else WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY
             )
         }
@@ -347,11 +353,7 @@ private fun applyWebDarkMode(view: WebView, dark: Boolean) {
         WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, dark)
     }
     view.setBackgroundColor(if (dark) android.graphics.Color.rgb(11, 16, 24) else android.graphics.Color.WHITE)
-    view.evaluateJavascript(
-        if (dark) "(function(){document.documentElement.style.colorScheme='dark';var m=document.querySelector('meta[name=color-scheme]');if(!m){m=document.createElement('meta');m.name='color-scheme';document.head.appendChild(m);}m.content='dark light';})();"
-        else "(function(){document.documentElement.style.colorScheme='';var m=document.querySelector('meta[name=color-scheme]');if(m)m.content='light dark';})();",
-        null
-    )
+    // Leave site CSS untouched; use WebView native darkening and the app's night-mode signal.
 }
 
 private fun normalizeUrl(input: String, engine: String): String {
